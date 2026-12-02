@@ -1499,7 +1499,17 @@ def block_geometry_files() -> dict[str, dict]:
     }
 
 
+_BLOCK_TEXTURES_CACHE: dict[str, Image.Image] | None = None
 def block_textures() -> dict[str, Image.Image]:
+    """
+    Computed once per process and reused: the build asks for this twice
+    (terrain atlas + Blockbench previews) and the pixel work is expensive.
+    """
+    global _BLOCK_TEXTURES_CACHE
+    if _BLOCK_TEXTURES_CACHE is None:
+        _BLOCK_TEXTURES_CACHE = _build_block_textures()
+    return _BLOCK_TEXTURES_CACHE
+def _build_block_textures() -> dict[str, Image.Image]:
     textures: dict[str, Image.Image] = {
         "bl_petal_grass_top": petal_grass_top(),
         "bl_petal_grass_side": petal_grass_side(),

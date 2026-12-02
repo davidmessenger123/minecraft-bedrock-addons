@@ -247,7 +247,22 @@ async function openPlayers(player) {
     return openPlayerActions(player, players[response.selection].name);
 }
 
+/**
+ * Player names are interpolated directly into commands like `/kill <name>`,
+ * so anything with whitespace or command syntax could mis-parse the command.
+ * Only plain alphanumeric names (plus . _ -) are safe to embed.
+ */
+function validTargetName(name) {
+    return typeof name === "string" && /^[A-Za-z0-9_.-]{1,32}$/.test(name);
+}
+function quoteTarget(name) {
+    return `"${name.replace(/"/g, "")}"`;
+}
 async function openPlayerActions(player, target) {
+    if (!validTargetName(target)) {
+        player.sendMessage(`${BAD}✖ "${target}" cannot be targeted: the name contains spaces or invalid characters.`);
+        return openPlayers(player);
+    }
     const form = new ModalFormData()
         .title(`${ACCENT}${target}`)
         .label(`${DIM}Pick an action for ${target}.`)
@@ -264,7 +279,7 @@ async function openPlayerActions(player, target) {
     const index = Number(firstFormValue(response, 0));
     const action = PLAYER_ACTIONS[index];
     if (action) {
-        runCommand(player, action[1](target));
+        runCommand(player, action[1](quoteTarget(target)));
     }
     return openPlayerActions(player, target);
 }

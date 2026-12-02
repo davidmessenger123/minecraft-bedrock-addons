@@ -1712,91 +1712,9 @@ async function generateIsland() {
     }
 
     // New worlds use the lazy procedural generator instead of the legacy
-    // 16-tile handcrafted island.
+    // 16-tile handcrafted island (which was retired when the lazy
+    // generator landed; the legacy build path is gone).
     await setupProcedural(dimension);
-    return;
-
-    state.fillFailures = 0;
-    const legacyV1 = world.getDynamicProperty("bl:generated");
-    const legacyV2 = world.getDynamicProperty("bl:generated_v2");
-    state.legacyUpgrade =
-        legacyV1 === true ||
-        legacyV1 === "true" ||
-        legacyV2 === true ||
-        legacyV2 === "true";
-    const tiles = [];
-    for (let ix = 0; ix < TILE_ORIGINS.length; ix++) {
-        for (let iz = 0; iz < TILE_ORIGINS.length; iz++) {
-            if (ix === 2 && iz === 2) continue;
-            tiles.push([ix, iz]);
-        }
-    }
-    // Finish with the central 8x8-chunk core so the arrival and return areas
-    // are loaded while their ground probes are checked.
-    tiles.push([2, 2]);
-
-    for (const [ix, iz] of tiles) {
-        const area = tileArea(ix, iz);
-        const name = tileName(ix, iz);
-        const ready = await addTickingArea(
-            dimension,
-            name,
-            { x: area.minX, y: 0, z: area.minZ },
-            { x: area.maxX, y: 128, z: area.maxZ },
-        );
-        if (!ready) throw new Error(`could not create ticking area ${name}`);
-        await waitForChunks(dimension, area);
-        state.genClip = area;
-        try {
-            await buildBase(dimension);
-            await buildHills(dimension);
-            await buildLake(dimension);
-            await buildMounds(dimension);
-            await buildPaths(dimension);
-            await buildForest(dimension);
-            await buildGarden(dimension);
-            await buildMeadow(dimension);
-            await buildEdge(dimension);
-            await buildFloatingIslands(dimension);
-            await ensureSpawnPlatform(dimension);
-            await buildReturnPortal(dimension);
-
-            // Probe a point in every 8x8-chunk core that is guaranteed to be
-            // inside the island. This catches a pass whose ticking area failed
-            // to load, while the central probe below checks the arrival area.
-            const ox = TILE_ORIGINS[ix];
-            const oz = TILE_ORIGINS[iz];
-            const px = Math.max(ox, Math.min(0, ox + TILE_CORE - 1));
-            const pz = Math.max(oz, Math.min(0, oz + TILE_CORE - 1));
-            const probe = typeAt(dimension, px, GROUND_Y, pz);
-            if (probe === undefined || isAirType(probe)) {
-                throw new Error(`generation probe ${px},${pz} is missing in tile ${name}`);
-            }
-
-            if (ix === 2 && iz === 2 && !isLandBuilt(dimension)) {
-                throw new Error("central island ground probes are missing after generation");
-            }
-        } finally {
-            state.genClip = null;
-            removeTickingArea(dimension, name);
-        }
-        await system.waitTicks(2);
-    }
-
-    world.setDynamicProperty(GENERATED_KEY, true);
-
-    const spawnArea = {
-        minX: SPAWN_AREA_FROM.x,
-        maxX: SPAWN_AREA_TO.x,
-        minZ: SPAWN_AREA_FROM.z,
-        maxZ: SPAWN_AREA_TO.z,
-    };
-    const spawnReady = await addTickingArea(dimension, "bloomspawn", SPAWN_AREA_FROM, SPAWN_AREA_TO);
-    if (!spawnReady) throw new Error("could not create the spawn ticking area");
-    await waitForChunks(dimension, spawnArea);
-    await ensureSpawnPlatform(dimension);
-    await buildReturnPortal(dimension);
-    warn("island generation complete", `fill failures: ${state.fillFailures}`);
 }
 
 async function ensureIsland() {

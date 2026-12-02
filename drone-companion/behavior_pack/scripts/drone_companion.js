@@ -395,25 +395,82 @@ function summonDrone(player) {
 // --------------------------------------------------------------------------- //
 // Light block
 // --------------------------------------------------------------------------- //
+/* Positions whose light_block_15 could not be removed yet (the chunk was
+ * unloaded).  They are retried from the main loop so the block is never
+ * permanently orphaned in the world. */
+const pendingLights = [];
+function pendingLightKey(dimensionId, pos, type) {
+  return `${dimensionId}:${pos.x},${pos.y},${pos.z}:${type}`;
+}
+function queuePendingLight(state) {
+  const key = pendingLightKey(state.lightDimension, state.lightPos, state.lightType);
+  if (!pendingLights.some((entry) => entry.key === key)) {
+    pendingLights.push({
+      key,
+      dimensionId: state.lightDimension,
+      pos: state.lightPos,
+      type: state.lightType
+    });
+  }
+}
+function clearPendingLight(dimensionId, pos, type) {
+  if (!dimensionId || !pos || !type) return;
+  const key = pendingLightKey(dimensionId, pos, type);
+  const index = pendingLights.findIndex((entry) => entry.key === key);
+  if (index >= 0) pendingLights.splice(index, 1);
+}
 function removeLight(state) {
   if (!state.lightPos || !state.lightDimension || !state.lightType) {
     state.lightPos = undefined;
     state.lightDimension = undefined;
     state.lightType = undefined;
-    return;
+    return true;
   }
+  const dimensionId = state.lightDimension;
+  const pos = state.lightPos;
+  const type = state.lightType;
+  let block;
   try {
-    const dimension = world.getDimension(state.lightDimension);
-    const block = dimension.getBlock(state.lightPos);
-    if (block && block.typeId === state.lightType) {
+    const dimension = world.getDimension(dimensionId);
+    block = dimension.getBlock(pos);
+    if (block && block.typeId === type) {
       block.setType("minecraft:air");
     }
   } catch (error) {
-    /* the chunk may be unloaded or the block already changed */
+    /* the chunk is unloaded or the block lookup failed: keep the
+     * position queued so the light is cleaned up once it loads again */
+    queuePendingLight(state);
+    return false;
+  }
+  if (block === undefined) {
+    /* unloaded chunk: getBlock returned nothing; retry later */
+    queuePendingLight(state);
+    return false;
   }
   state.lightPos = undefined;
   state.lightDimension = undefined;
   state.lightType = undefined;
+  clearPendingLight(dimensionId, pos, type);
+  return true;
+}
+function retryPendingLights() {
+  for (let index = pendingLights.length - 1; index >= 0; index--) {
+    const entry = pendingLights[index];
+    try {
+      const dimension = world.getDimension(entry.dimensionId);
+      const block = dimension.getBlock(entry.pos);
+      if (block === undefined) {
+        /* still unloaded */
+        continue;
+      }
+      if (block.typeId === entry.type) {
+        block.setType("minecraft:air");
+      }
+      pendingLights.splice(index, 1);
+    } catch (error) {
+      /* still unloaded; try again next loop tick */
+    }
+  }
 }
 
 function updateLight(state, drone) {
@@ -461,6 +518,7 @@ function updateLight(state, drone) {
       state.lightPos = position;
       state.lightDimension = dimension.id;
       state.lightType = "minecraft:light_block_15";
+      clearPendingLight(dimension.id, position, "minecraft:light_block_15");
     }
   } catch (error) {
     /* skip this position if the chunk or block is unavailable */
@@ -782,6 +840,7 @@ world.afterEvents.itemUse.subscribe((event) => {
 system.runInterval(() => {
   try {
     loopTick += 1;
+    retryPendingLights();
     const players = new Map(world.getPlayers().map((player) => [player.id, player]));
     for (const [ownerId, state] of Array.from(states)) {
       if (!isEntityValid(state.entity)) {

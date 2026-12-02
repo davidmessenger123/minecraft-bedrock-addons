@@ -732,7 +732,7 @@ def particle(
         dynamic["linear_acceleration"] = acceleration
     components["minecraft:particle_motion_dynamic"] = dynamic
     components["minecraft:particle_appearance_billboard"] = {
-        "size": [size, size] if not isinstance(size, str) else [size, size],
+        "size": [size, size],
         "facing_camera_mode": "lookat_xyz",
         "uv": {
             "texture_width": 64,

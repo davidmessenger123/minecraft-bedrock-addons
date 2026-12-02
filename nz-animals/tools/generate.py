@@ -58,15 +58,15 @@ from roster import ROSTER  # noqa: E402
 VERSION_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")
 
 
-def next_version() -> list[int]:
+def next_version(bump: bool = False) -> list[int]:
     """
     The version stamped into both manifests.
 
-    It has to change on every build. Bedrock identifies a pack by
-    (uuid, version), so a rebuild that keeps the same version can be
-    silently ignored on import - the old files stay installed and it looks
-    like the fix did nothing. The build counter lives in tools/VERSION and
-    is bumped here.
+    Bedrock identifies a pack by (uuid, version), so a rebuild that keeps
+    the same version can be silently ignored on import - the old files
+    stay installed and it looks like the fix did nothing. The build
+    counter lives in tools/VERSION and is only bumped when --bump is
+    passed (default off, so builds are reproducible).
     """
     try:
         with open(VERSION_FILE, encoding="utf-8") as fh:
@@ -75,14 +75,15 @@ def next_version() -> list[int]:
         cur = [1, 0, 0]
     while len(cur) < 3:
         cur.append(0)
-    # A model/animation overhaul is a minor release, not a three-digit patch.
-    if cur[2] >= 99:
-        cur[1] += 1
-        cur[2] = 0
-    else:
-        cur[2] += 1
-    with open(VERSION_FILE, "w", encoding="utf-8") as fh:
-        fh.write(".".join(str(x) for x in cur) + "\n")
+    if bump:
+        # A model/animation overhaul is a minor release, not a three-digit patch.
+        if cur[2] >= 99:
+            cur[1] += 1
+            cur[2] = 0
+        else:
+            cur[2] += 1
+        with open(VERSION_FILE, "w", encoding="utf-8") as fh:
+            fh.write(".".join(str(x) for x in cur) + "\n")
     return cur
 
 
@@ -619,12 +620,21 @@ RENDER_CONTROLLER = {
 # ---------------------------------------------------------------------------
 
 def main() -> int:
-    out_root = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    args = sys.argv[1:]
+    bump = "--bump" in args
+    pos = [a for a in args if a != "--bump"]
+    if len(pos) > 1:
+        print("usage: generate.py [output_root] [--bump]", file=sys.stderr)
+        return 2
+    out_root = pos[0] if pos else os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build")
     bp = os.path.join(out_root, "behavior_pack")
     rp = os.path.join(out_root, "resource_pack")
-    if os.path.isdir(out_root):
-        shutil.rmtree(out_root)
+    # Never delete a user-supplied root directory. Clean only the known
+    # build subdirectories so a mistyped path cannot rmtree someone's data.
+    for sub in (bp, rp):
+        if os.path.isdir(sub):
+            shutil.rmtree(sub)
 
     profiles = sorted({s["motion"] for s in ROSTER})
     spawn_egg_ids: list[str] = []
@@ -704,7 +714,7 @@ def main() -> int:
     )
 
     # ---- manifests ----
-    version = next_version()
+    version = next_version(bump)
     print(f"pack version: {version}")
     bp_uuid = uid("bp", PACK_NAME)
     write_json(os.path.join(bp, "manifest.json"), {

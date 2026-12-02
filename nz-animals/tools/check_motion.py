@@ -22,14 +22,116 @@ RP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
 
 
 def evaluate(expr: str, life_time: float, move_speed: float) -> float:
-    """Evaluate the subset of Molang the generator emits."""
-    e = expr
-    e = e.replace("query.life_time", repr(life_time))
-    e = e.replace("query.modified_move_speed", repr(move_speed))
-    e = e.replace("math.max", "max").replace("math.min", "min")
-    e = e.replace("math.cos", "math.cos").replace("math.sin", "math.sin")
-    e = re.sub(r"\bmath\.(abs|sqrt|floor|round)\b", r"\1", e)
-    return float(eval(e, {"math": math, "max": max, "min": min}))
+    """
+    Evaluate the subset of Molang the generator emits.
+
+    A strict recursive-descent parser, not eval(): any modified animation
+    JSON under build/ is untrusted input and must not execute Python.
+    Allowed: numbers, + - * / %, parentheses, unary minus,
+    math.cos/sin/max/min/abs/sqrt/floor/round, and the two queries the
+    generator emits (query.life_time, query.modified_move_speed).
+    Anything else raises.
+    """
+
+    def tokenize(s: str) -> list[str]:
+        toks: list[str] = []
+        i = 0
+        while i < len(s):
+            c = s[i]
+            if c.isspace():
+                i += 1
+                continue
+            if c in "(),+-*/%":
+                toks.append(c)
+                i += 1
+                continue
+            m = re.match(r"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", s[i:])
+            if m:
+                toks.append(m.group(0))
+                i += m.end()
+                continue
+            m = re.match(r"(?:math|query)\.[a-z_]+", s[i:])
+            if m:
+                toks.append(m.group(0))
+                i += m.end()
+                continue
+            raise ValueError(f"check_motion: unexpected character {c!r} in {expr!r}")
+        toks.append("$")
+        return toks
+
+    toks = tokenize(expr)
+    pos = [0]
+
+    def peek() -> str:
+        return toks[pos[0]]
+
+    def eat() -> str:
+        t = toks[pos[0]]
+        pos[0] += 1
+        return t
+
+    QUERIES = {"query.life_time": life_time,
+               "query.modified_move_speed": move_speed}
+    FUNCS = {"math.cos": math.cos, "math.sin": math.sin,
+             "math.abs": abs, "math.sqrt": math.sqrt,
+             "math.floor": math.floor, "math.round": round}
+    BIFUNCS = {"math.max": max, "math.min": min}
+
+    def primary() -> float:
+        t = eat()
+        if t == "(":
+            v = addsub()
+            if eat() != ")":
+                raise ValueError(f"check_motion: missing ) in {expr!r}")
+            return v
+        if t == "-":
+            return -primary()
+        if t == "+":
+            return primary()
+        if t in QUERIES:
+            return QUERIES[t]
+        if t in FUNCS:
+            if eat() != "(":
+                raise ValueError(f"check_motion: {t} needs ( in {expr!r}")
+            v = addsub()
+            if eat() != ")":
+                raise ValueError(f"check_motion: missing ) in {expr!r}")
+            return FUNCS[t](v)
+        if t in BIFUNCS:
+            if eat() != "(":
+                raise ValueError(f"check_motion: {t} needs ( in {expr!r}")
+            a = addsub()
+            if eat() != ",":
+                raise ValueError(f"check_motion: {t} needs two args in {expr!r}")
+            b = addsub()
+            if eat() != ")":
+                raise ValueError(f"check_motion: missing ) in {expr!r}")
+            return BIFUNCS[t](a, b)
+        m = re.fullmatch(r"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", t)
+        if m:
+            return float(t)
+        raise ValueError(f"check_motion: unexpected token {t!r} in {expr!r}")
+
+    def muldiv() -> float:
+        v = primary()
+        while peek() in ("*", "/", "%"):
+            op = eat()
+            r = primary()
+            v = v * r if op == "*" else v / r if op == "/" else v % r
+        return v
+
+    def addsub() -> float:
+        v = muldiv()
+        while peek() in ("+", "-"):
+            op = eat()
+            r = muldiv()
+            v = v + r if op == "+" else v - r
+        return v
+
+    result = addsub()
+    if peek() != "$":
+        raise ValueError(f"check_motion: trailing tokens in {expr!r}")
+    return result
 
 
 def main() -> int:

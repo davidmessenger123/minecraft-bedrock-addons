@@ -601,9 +601,8 @@ def build_addon():
 
 
 def main():
-    if ROOT.exists():
-        for directory in ("behavior_pack", "resource_pack"):
-            shutil.rmtree(ROOT / directory, ignore_errors=True)
+    for directory in ("behavior_pack", "resource_pack"):
+        shutil.rmtree(ROOT / directory, ignore_errors=True)
     BP.mkdir(parents=True)
     RP.mkdir(parents=True)
     PREVIEWS.mkdir(exist_ok=True)

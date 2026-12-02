@@ -529,16 +529,34 @@ world.beforeEvents.entityItemPickup?.subscribe((event) => {
     }
 });
 
+function maxStackSize(typeId) {
+    // Items like ender pearls and signs stack to 16, not 64; constructing a
+    // 64-count stack of one throws, so query the real maximum first.
+    try {
+        return Math.max(1, new ItemStack(typeId, 1).maxAmount || 1);
+    } catch {
+        return 64;
+    }
+}
+
 function addItem(player, typeId, count) {
     if (!count || count < 1) return;
     try {
         const inventory = player.getComponent("minecraft:inventory");
         const container = inventory?.container;
         if (!container) return;
-        const stack = new ItemStack(typeId, Math.min(64, count));
-        const leftover = container.addItem(stack);
-        if (leftover) player.dimension.spawnItem(leftover, player.location);
-        if (count > 64) addItem(player, typeId, count - 64);
+        let remaining = count;
+        const max = maxStackSize(typeId);
+        while (remaining > 0) {
+            const take = Math.min(max, remaining);
+            const stack = new ItemStack(typeId, take);
+            remaining -= take;
+            const leftover = container.addItem(stack);
+            if (leftover) {
+                player.dimension.spawnItem(leftover, player.location);
+                return;
+            }
+        }
     } catch (error) {
         warn("could not give item", String(error));
     }
@@ -1203,11 +1221,21 @@ function tickStoragePort(port) {
         const items = storageInfo(storage).items;
         for (const [typeId, count] of Object.entries(items)) {
             if (!allows(typeId)) continue;
-            const stack = new ItemStack(typeId, Math.min(64, count));
-            let leftover;
-            try { leftover = container.addItem(stack); } catch { continue; }
-            const remaining = leftover ? leftover.amount : 0;
-            const moved = Math.min(64, count) - remaining;
+            // Export in stacks of the item's real maximum (16 for pearls
+            // and signs, 64 for bulk goods) so the port never throws.
+            const max = maxStackSize(typeId);
+            let moved = 0;
+            let budget = Math.min(64, Number(count || 0));
+            while (budget > 0) {
+                const take = Math.min(max, budget);
+                let leftover;
+                try { leftover = container.addItem(new ItemStack(typeId, take)); } catch { break; }
+                const remaining = leftover ? leftover.amount : 0;
+                const nowMoved = take - remaining;
+                moved += nowMoved;
+                budget -= nowMoved;
+                if (nowMoved <= 0) break;
+            }
             if (moved > 0) takeStorage(storage, typeId, moved);
         }
     }
@@ -1934,10 +1962,34 @@ function tickAssembler(block) {
         : ASSEMBLER_RECIPES;
     const recipe = recipes.find((candidate) => hasRecipe(input, candidate));
     if (!recipe) {
+        write(block, "progress", 0);
         markStatus(block, Object.keys(input).length ? "blocked" : "idle");
         return;
     }
-    if (!drainEnergy(block, recipe.energy)) {
+    // The assembler runs on the same timed progress gate as the processors:
+    // recipe.time ticks of work, sped up by upgrades, with the energy and
+    // inputs only consumed when the run completes.
+    const active = read(block, "activeRecipe", "");
+    if (active !== recipe.id) {
+        write(block, "progress", 0);
+        write(block, "activeRecipe", recipe.id);
+    }
+    const total = Number(recipe.time || 40);
+    const progress = Number(read(block, "progress", 0));
+    const speed = Number(read(block, "speed", 0));
+    const efficiency = Number(read(block, "efficiency", 0));
+    if (progress < total) {
+        const cost = Math.max(0, Math.round(1 - efficiency * 0.2));
+        if (cost > 0 && !drainEnergy(block, cost)) {
+            markStatus(block, "blocked");
+            return;
+        }
+        write(block, "progress", Math.min(total, progress + 1 + speed));
+        markStatus(block, "working");
+        return;
+    }
+    const recipeEnergy = Math.max(1, Math.round(recipe.energy * (1 - efficiency * 0.15)));
+    if (!drainEnergy(block, recipeEnergy)) {
         markStatus(block, "blocked");
         return;
     }
@@ -1945,6 +1997,8 @@ function tickAssembler(block) {
     for (const [typeId, amount] of Object.entries(recipe.output)) {
         output[typeId] = Number(output[typeId] || 0) + amount;
     }
+    write(block, "progress", 0);
+    write(block, "activeRecipe", "");
     writeJson(block, "input", input);
     writeJson(block, "output", output);
     markStatus(block, "working");
@@ -2654,7 +2708,27 @@ function panelKey(block) {
     return `cw_panel_${block.dimension.id.replace(/[^a-z0-9]/gi, "")}_${block.location.x}_${block.location.y}_${block.location.z}`;
 }
 
-function scanNearbyBlocks(panel, radius = 12, vertical = 8, predicate = () => true) {
+// A Control Panel scan runs synchronously on the main thread while a form
+// is open, so the volume is bounded and cached: (2*MAX_SCAN_RADIUS+1)^3
+// getBlock calls at most, refreshed at most once per second per panel.
+const MAX_SCAN_RADIUS = 8;
+const MAX_SCAN_VERTICAL = 4;
+const SCAN_CACHE = new Map();
+const SCAN_CACHE_TTL_MS = 1000;
+function clampScanShape(radius, vertical) {
+    return [
+        Math.max(1, Math.min(radius, MAX_SCAN_RADIUS)),
+        Math.max(1, Math.min(vertical, MAX_SCAN_VERTICAL)),
+    ];
+}
+function scanNearbyBlocks(panel, radius = MAX_SCAN_RADIUS, vertical = MAX_SCAN_VERTICAL, predicate = () => true) {
+    [radius, vertical] = clampScanShape(radius, vertical);
+    const key = `${panelKey(panel)}:${radius}:${vertical}`;
+    const now = Date.now();
+    const cached = SCAN_CACHE.get(key);
+    if (cached && now - cached.tick <= SCAN_CACHE_TTL_MS) {
+        return cached.blocks.filter((block) => predicate(block));
+    }
     const found = [];
     const origin = panel.location;
     const dimension = panel.dimension;
@@ -2662,14 +2736,16 @@ function scanNearbyBlocks(panel, radius = 12, vertical = 8, predicate = () => tr
         for (let y = -vertical; y <= vertical; y++) {
             for (let z = -radius; z <= radius; z++) {
                 const block = dimension.getBlock({ x: origin.x + x, y: origin.y + y, z: origin.z + z });
-                if (block && predicate(block)) found.push(block);
+                if (block) found.push(block);
             }
         }
     }
-    return found;
+    if (SCAN_CACHE.size > 64) SCAN_CACHE.clear();
+    SCAN_CACHE.set(key, { tick: now, blocks: found });
+    return found.filter((block) => predicate(block));
 }
 
-function scanControllable(panel, radius = 12, vertical = 8) {
+function scanControllable(panel, radius = MAX_SCAN_RADIUS, vertical = MAX_SCAN_VERTICAL) {
     return scanNearbyBlocks(panel, radius, vertical, (block) => CONTROLLABLE_TYPES.has(block.typeId));
 }
 
@@ -2697,7 +2773,7 @@ function setLinkedPaused(panel, paused, player) {
 function openQuarryDashboard(player, panel) {
     const quarries = scanNearbyBlocks(panel, 16, 16, (block) => block.typeId === QUARRY);
     if (!quarries.length) {
-        action(player, "No Quarry Controller found within 16 blocks.");
+        action(player, "No Quarry Controller found within 8 blocks.");
         return;
     }
     const form = new ActionFormData()
@@ -2721,7 +2797,7 @@ function openQuarryDashboard(player, panel) {
 function openStorageDiagnostics(player, panel) {
     const cores = scanNearbyBlocks(panel, 16, 16, (block) => block.typeId === STORAGE_CORE);
     if (!cores.length) {
-        action(player, "No Storage Core found within 16 blocks.");
+        action(player, "No Storage Core found within 8 blocks.");
         return;
     }
     let usedSlots = 0;
